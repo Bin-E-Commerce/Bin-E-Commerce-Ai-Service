@@ -13,7 +13,7 @@ from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageOps
 
 from app.modules.search_ranking.image_embedding.application.image_preprocessing import (
     IMAGE_PREPROCESS_VERSION,
@@ -27,6 +27,7 @@ from app.modules.search_ranking.image_embedding.application.image_preprocessing 
 from app.modules.search_ranking.image_embedding.application.query_geometry import (
     crop_single_inset_frame,
     has_clipped_query_edge,
+    mask_detached_caption_band,
     requires_strong_match,
     restore_wide_matte_frame,
 )
@@ -127,8 +128,8 @@ class SearchImageEmbeddingService:
         vectors = self._cache_vectors(self._cache_key(raw, content_type, framing), encode)
         return np.frombuffer(vectors.vectors[0], dtype=np.float32).tolist()
 
-    # Giải mã một lần và giữ ngân sách tối đa ba inference. Ảnh ngang dùng vùng chi tiết,
-    # ảnh dọc dùng hai hướng xoay để Recommendation chọn hướng dựa trên dữ liệu catalog.
+    # Giải mã một lần và giữ ngân sách tối đa ba inference. Ảnh ngang dùng vùng chi tiết
+    # hoặc ưu tiên hình dáng khi có dải chú thích tách rời; ảnh dọc thử hai hướng xoay.
     # Chỉ lưu theo hash của query gốc; nhánh phụ bị lỗi vẫn trả vector toàn khung và có thể thử lại.
     def embed_query_image(self, raw: bytes, content_type: str) -> QueryImageEmbedding:
         # Chỉnh góc khung viền phẳng trước khi cắt viền để không mất dấu hai cạnh gốc.
@@ -138,9 +139,19 @@ class SearchImageEmbeddingService:
             # Chỉ thử tách ảnh lồng nếu vẫn còn nguyên khung đầu vào.
             if image is decoded:
                 image = crop_single_inset_frame(image)
-            full = self._encode_view(image, "preserve_frame")
-            # Kiểm thêm mép của ảnh upload để phân biệt chủ thể bị cắt với phần khung do chuẩn hóa.
+            # Giữ guard hiện có và kiểm thêm mép ảnh upload theo cả hai hướng, trước khi tin cậy kết quả xấp xỉ.
             strong_match_required = requires_strong_match(image, decoded.size) or has_clipped_query_edge(decoded)
+            caption_frame = None if strong_match_required else mask_detached_caption_band(decoded)
+            if caption_frame is not None:
+                try:
+                    # Chỉ dùng một vector để chi tiết cục bộ không lấn át dáng của toàn bộ vật thể.
+                    return EncodedViews((self._encode_caption_shape(caption_frame),)), True
+                except Exception as error:
+                    # Giữ vector toàn ảnh nếu nhánh phụ hỏng, không vượt ngân sách hoặc cache kết quả suy giảm.
+                    logger.warning("Image caption shape embedding unavailable: %s", type(error).__name__)
+                    return EncodedViews((self._encode_view(image, "preserve_frame"),)), False
+
+            full = self._encode_view(image, "preserve_frame")
             primary = EncodedViews((full,), strong_match_required=strong_match_required)
             if not is_elongated_frame(*image.size):
                 return primary, True
@@ -168,6 +179,20 @@ class SearchImageEmbeddingService:
             rotation_vectors=auxiliary if encoded.has_rotations else None,
             strong_match_required=encoded.strong_match_required,
         )
+
+    # Dùng PE-Core cho cả hai ảnh của cùng khung. Tăng tương phản để giữ đường nét trong ảnh xám,
+    # rồi trừ nhẹ hướng của vector ảnh màu để giảm ảnh hưởng của màu nền và chất liệu.
+    # Chuẩn hóa lại độ dài trước khi đưa vào cùng chỉ mục cosine với catalog.
+    def _encode_caption_shape(self, image: Image.Image) -> bytes:
+        monochrome = ImageEnhance.Contrast(ImageOps.grayscale(image).convert("RGB")).enhance(1.4)
+        color_vector = np.frombuffer(self._encode_view(image, "preserve_frame"), dtype=np.float32)
+        shape_vector = np.frombuffer(self._encode_view(monochrome, "preserve_frame"), dtype=np.float32)
+        color_weight = 0.15
+        shape = (1.0 + color_weight) * shape_vector - color_weight * color_vector
+        norm = float(np.linalg.norm(shape))
+        if not math.isfinite(norm) or norm <= 1e-12:
+            raise RuntimeError("IMAGE_EMBEDDING_INVALID_CAPTION_VECTOR")
+        return (shape / norm).astype(np.float32).tobytes()
 
     # Coalesce các request cùng hash. Chỉ giữ float32 đã normalize trong cache, kể cả khi ảnh có nhiều vùng.
     def _cache_vectors(self, cache_key: bytes, encode: Callable[[], tuple[EncodedViews, bool]]) -> EncodedViews:

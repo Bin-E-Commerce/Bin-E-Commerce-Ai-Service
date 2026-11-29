@@ -22,6 +22,7 @@ from app.modules.search_ranking.image_embedding.application.image_preprocessing 
 )
 from app.modules.search_ranking.image_embedding.application.query_geometry import (
     crop_single_inset_frame,
+    mask_detached_caption_band,
     requires_strong_match,
     restore_wide_matte_frame,
 )
@@ -330,6 +331,76 @@ def test_query_requires_strong_match_when_foreground_hits_long_edge(rotate: bool
     assert not embed(complete)
     assert not embed(captioned)
     assert not embed(side_captioned)
+
+
+# Chỉ xóa dải sát mép, kể cả ở đầu ảnh; phần vật thể và kích thước canvas giữ nguyên.
+@pytest.mark.parametrize("at_top", [False, True])
+def test_mask_detached_caption_band_preserves_subject(at_top: bool) -> None:
+    original = Image.new("RGB", (340, 180), (238, 238, 238))
+    original.paste((135, 110, 90), (20, 22, 322, 152))
+    annotated = original.copy()
+    top = 0 if at_top else 172
+    annotated.paste((42, 42, 42), (30, top, 310, top + 8))
+
+    cleaned = mask_detached_caption_band(annotated)
+
+    assert cleaned is not None
+    assert np.array_equal(cleaned, original)
+
+
+# Vẫn giữ cách tìm gốc nếu dải dính chủ thể, thân ảnh có màu đặc trưng hoặc ảnh dọc lồng giữa hai lề rộng.
+@pytest.mark.parametrize(
+    ("subject_color", "subject_box"),
+    [
+        ((135, 110, 90), (20, 22, 322, 176)),
+        ((170, 35, 70), (20, 22, 322, 152)),
+        ((135, 110, 90), (78, 8, 262, 152)),
+    ],
+)
+def test_caption_detection_skips_uncertain_subjects(
+    subject_color: tuple[int, int, int], subject_box: tuple[int, int, int, int]
+) -> None:
+    image = Image.new("RGB", (340, 180), (238, 238, 238))
+    image.paste(subject_color, subject_box)
+    image.paste((42, 42, 42), (30, 172, 310, 180))
+
+    assert mask_detached_caption_band(image) is None
+
+
+# Khi model lỗi ở vector đơn sắc, query còn vector toàn ảnh và request sau được chạy lại nhánh ưu tiên dáng.
+def test_caption_shape_embedding_retries_after_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    image = Image.new("RGB", (340, 180), (238, 238, 238))
+    image.paste((135, 110, 90), (20, 22, 322, 152))
+    image.paste((42, 42, 42), (30, 172, 310, 180))
+    encoded = BytesIO()
+    image.save(encoded, format="PNG")
+    raw = encoded.getvalue()
+    provider = FakeImageEmbeddingProvider()
+    service = SearchImageEmbeddingService(provider, 1024 * 1024, 100_000)
+    original_encode = provider.encode
+    attempts = 0
+
+    # Lỗi ở inference thứ hai. Nhánh phục hồi chỉ mã hóa toàn ảnh trong lần thử này.
+    def fail_once(tensor: np.ndarray) -> np.ndarray:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise RuntimeError("shape embedding unavailable")
+        return original_encode(tensor)
+
+    monkeypatch.setattr(provider, "encode", fail_once)
+    fallback = service.embed_query_image(raw, "image/png")
+    assert attempts == 3
+    assert fallback.vector == pytest.approx([0.6, 0.8, 0.0])
+    assert fallback.detail_vectors is None
+    assert not fallback.strong_match_required
+
+    recovered = service.embed_query_image(raw, "image/png")
+    assert attempts == 5
+    assert recovered.vector == pytest.approx([0.6, 0.8, 0.0])
+    assert recovered.detail_vectors is None and recovered.rotation_vectors is None
+    assert service.embed_query_image(raw, "image/png") == recovered
+    assert attempts == 5
 
 
 # Một ảnh lồng có bốn mép được giữ lại; nền có đường kẻ chạy xuyên không được nhận nhầm là ảnh lồng.

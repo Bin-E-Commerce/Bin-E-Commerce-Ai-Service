@@ -125,6 +125,62 @@ def has_clipped_query_edge(image: Image.Image) -> bool:
     return any(_crosses_query_edge(edge, 0.53, 0.18) for edge in (foreground, foreground[::-1], vertical, vertical[::-1]))
 
 
+# Tìm dải ngang mỏng, gần như liền màu và tách khỏi chủ thể bằng một khoảng nền.
+# Chỉ tạo ảnh phụ cho ảnh ngang nền đều, chủ thể chiếm phần lớn khung và ít màu đậm.
+# Giữ khung gốc và tô lại phần dải bằng màu nền. Trường hợp mơ hồ trả None để tìm như cũ.
+def mask_detached_caption_band(image: Image.Image) -> Image.Image | None:
+    if image.mode not in {"RGB", "RGBA"} or image.height < 96 or image.width <= 1.5 * image.height:
+        return None
+    preview = image.resize((192, 96), Image.Resampling.BOX)
+    if preview.mode == "RGBA":
+        if preview.getchannel("A").getextrema() != (255, 255):
+            return None
+        preview = preview.convert("RGB")
+
+    pixels = np.asarray(preview, dtype=np.int16)
+    corners = np.stack((pixels[0, 0], pixels[0, -1], pixels[-1, 0], pixels[-1, -1]))
+    if np.ptp(corners, axis=0).max() > 8:
+        return None
+    background = np.median(corners, axis=0).astype(np.int16)
+    foreground = np.abs(pixels - background).max(axis=2) > 28
+
+    for reverse in (False, True):
+        mask = foreground[::-1] if reverse else foreground
+        sample = pixels[::-1] if reverse else pixels
+        first_break = np.flatnonzero(mask.mean(axis=1) < 0.55)
+        rows = int(first_break[0]) if first_break.size else mask.shape[0]
+        if not 2 <= rows <= 6 or mask[rows : rows + 2].mean() > 0.05:
+            continue
+
+        # Dải phải có một đoạn ngang liên tục và gần như đồng màu. Tay, quai hoặc viền ảnh nhiều màu giữ nguyên.
+        stable_columns = np.flatnonzero(mask[:rows].all(axis=0))
+        if stable_columns.size < 0.5 * mask.shape[1] or np.diff(stable_columns).max(initial=0) > 2:
+            continue
+        # Hàng trong cùng có thể lẫn nền khi thu nhỏ; kiểm màu trên phần sát mép ảnh.
+        strip = sample[: rows - 1][mask[: rows - 1]]
+        strip_color = np.median(strip, axis=0)
+        if (np.abs(strip - strip_color).max(axis=1) <= 18).mean() < 0.8:
+            continue
+
+        # Vùng chủ thể phải phủ đủ diện tích và trải ngang khung. Ảnh dọc lồng trên nền rộng
+        # có thể đủ diện tích nhưng thường để trống hai lề, nên giữ cách tìm toàn ảnh.
+        subject_mask = mask[rows + 2 :]
+        if subject_mask.mean() < 0.40 or subject_mask.any(axis=0).mean() < 0.72:
+            continue
+        # Giữ tín hiệu màu nếu vật thể có nhiều điểm bão hòa.
+        if (np.ptp(sample[rows + 2 :], axis=2)[subject_mask] <= 64).mean() < 0.9:
+            continue
+        height = math.ceil(rows * image.height / mask.shape[0])
+        top = image.height - height if reverse else 0
+        cleaned = image.convert("RGB")
+        cleaned.paste(
+            (int(background[0]), int(background[1]), int(background[2])),
+            (0, top, image.width, top + height),
+        )
+        return cleaned
+    return None
+
+
 # Chỉ tách ảnh lồng khi thấy một hình chữ nhật nổi bật có đủ bốn cạnh.
 # Giới hạn preview và số đường ứng viên; nền kẻ chạy xuyên khung hoặc nhiều hình lồng thì để nguyên.
 def crop_single_inset_frame(image: Image.Image) -> Image.Image:

@@ -26,6 +26,7 @@ from app.modules.search_ranking.image_embedding.application.image_preprocessing 
 )
 from app.modules.search_ranking.image_embedding.application.query_geometry import (
     crop_single_inset_frame,
+    has_clipped_query_edge,
     requires_strong_match,
     restore_wide_matte_frame,
 )
@@ -138,7 +139,8 @@ class SearchImageEmbeddingService:
             if image is decoded:
                 image = crop_single_inset_frame(image)
             full = self._encode_view(image, "preserve_frame")
-            strong_match_required = requires_strong_match(image, decoded.size)
+            # Kiểm thêm mép của ảnh upload để phân biệt chủ thể bị cắt với phần khung do chuẩn hóa.
+            strong_match_required = requires_strong_match(image, decoded.size) or has_clipped_query_edge(decoded)
             primary = EncodedViews((full,), strong_match_required=strong_match_required)
             if not is_elongated_frame(*image.size):
                 return primary, True

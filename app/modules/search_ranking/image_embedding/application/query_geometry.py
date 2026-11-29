@@ -88,9 +88,41 @@ def requires_strong_match(image: Image.Image, source_size: tuple[int, int]) -> b
 
     background = np.median(corners, axis=0).astype(np.int16)
     occupied = np.abs(pixels - background).max(axis=2) > 28
-    # Một cạnh bị che hơn nửa và cạnh đối diện đa số là nền giúp phân biệt crop với ảnh lấp đều hai phía.
-    edges = (float(occupied[:, :2].mean()), float(occupied[:, -2:].mean()))
-    return max(edges) >= 0.5 and min(edges) < 0.2
+    vertical = occupied.T
+    return any(_crosses_query_edge(edge, 0.5, 0.2) for edge in (vertical, vertical[::-1]))
+
+
+# Quy về hàng đầu trước khi gọi. Chỉ coi ảnh bị cắt nếu tiền cảnh từ mép
+# kéo liền vào trong, còn mép đối diện chủ yếu là nền.
+def _crosses_query_edge(edge: NDArray[np.bool_], min_coverage: float, max_opposite: float) -> bool:
+    return bool(edge[:2].mean() >= min_coverage and edge[-2:].mean() < max_opposite and edge[:6].all(axis=0).mean() >= 0.40)
+
+
+# Đo mép trên ảnh upload để không nhầm mép do bước chuẩn hóa tạo ra.
+# Chỉ xét ảnh có cạnh dài rõ và ít nhất ba góc cùng nền. Một đoạn tiền cảnh lớn
+# chạm mép và kéo dài vào trong, trong khi mép đối diện còn nền, là bằng chứng hình bị cắt.
+def has_clipped_query_edge(image: Image.Image) -> bool:
+    short, long = sorted(image.size)
+    if image.mode not in {"RGB", "RGBA"} or short < 96 or long < 1.25 * short:
+        return False
+
+    preview = image.resize((96, 96), Image.Resampling.BOX)
+    if preview.mode == "RGBA":
+        # Cùng màu nền với bước chuẩn hóa ảnh query để RGB ẩn dưới alpha không ảnh hưởng phép đo.
+        opaque = Image.new("RGB", preview.size, (242, 242, 242))
+        opaque.paste(preview, mask=preview.getchannel("A"))
+        preview = opaque
+    pixels = np.asarray(preview, dtype=np.int16)
+    corners = np.stack((pixels[0, 0], pixels[0, -1], pixels[-1, 0], pixels[-1, -1]))
+    background = np.median(corners, axis=0).astype(np.int16)
+    if np.count_nonzero(np.abs(corners - background).max(axis=1) <= 12) < 3:
+        return False
+
+    foreground = np.abs(pixels - background).max(axis=2) > 28
+    # Xoay hướng đọc để mỗi mép đều ở hàng đầu. Dải chú thích mỏng có thể chạm
+    # nhiều pixel trên mép, nhưng thiếu tiền cảnh liên tục trong sáu hàng đầu.
+    vertical = foreground.T
+    return any(_crosses_query_edge(edge, 0.53, 0.18) for edge in (foreground, foreground[::-1], vertical, vertical[::-1]))
 
 
 # Chỉ tách ảnh lồng khi thấy một hình chữ nhật nổi bật có đủ bốn cạnh.

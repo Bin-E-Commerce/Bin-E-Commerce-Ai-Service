@@ -300,6 +300,38 @@ def test_strong_match_flag_tracks_small_and_clipped_inputs() -> None:
     assert not requires_strong_match(Image.new("RGB", (90, 90)), (90, 90))
 
 
+# Khung chạm cạnh dài vẫn cần điểm khớp cao, kể cả PNG từ canvas và ảnh xoay 90°.
+@pytest.mark.parametrize("rotate", [False, True])
+def test_query_requires_strong_match_when_foreground_hits_long_edge(rotate: bool) -> None:
+    # Một góc có chi tiết, ba góc còn lại vẫn đủ để nhận diện nền đều.
+    clipped = Image.new("RGBA", (340, 180), (237, 237, 237, 255))
+    clipped.paste((38, 54, 64, 255), (40, 48, 285, 180))
+    clipped.paste((38, 54, 64, 255), (0, 176, 4, 180))
+    complete = Image.new("RGBA", clipped.size, (237, 237, 237, 255))
+    complete.paste((38, 54, 64, 255), (40, 40, 285, 160))
+    captioned = complete.copy()
+    # Dải chú thích chiếm chiều dài lớn sát mép, nhưng có khoảng trống giữa nó và chủ thể.
+    captioned.paste((33, 33, 33, 255), (28, 173, 306, 180))
+    side_captioned = Image.new("RGBA", complete.size, (237, 237, 237, 255))
+    # Ảnh đủ dáng chiếm gần hết khung và có viền dọc. Cả phép đo cũ sau chuẩn hóa cũng phải bỏ qua viền này.
+    side_captioned.paste((38, 54, 64, 255), (38, 6, 332, 175))
+    side_captioned.paste((33, 33, 33, 255), (0, 18, 12, 168))
+    service = SearchImageEmbeddingService(FakeImageEmbeddingProvider(), 1024 * 1024, 100_000)
+
+    # Mã hóa vào RAM để test đúng đường query xử lý alpha, khung và cờ confidence.
+    def embed(image: Image.Image) -> bool:
+        if rotate:
+            image = image.transpose(Image.Transpose.ROTATE_90)
+        raw = BytesIO()
+        image.save(raw, format="PNG")
+        return service.embed_query_image(raw.getvalue(), "image/png").strong_match_required
+
+    assert embed(clipped)
+    assert not embed(complete)
+    assert not embed(captioned)
+    assert not embed(side_captioned)
+
+
 # Một ảnh lồng có bốn mép được giữ lại; nền có đường kẻ chạy xuyên không được nhận nhầm là ảnh lồng.
 def test_inset_detection_requires_a_closed_frame() -> None:
     background = Image.new("RGB", (640, 640), (224, 217, 202))

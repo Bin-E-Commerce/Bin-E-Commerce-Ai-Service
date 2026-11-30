@@ -11,11 +11,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
-from app.core.security.internal_service import require_internal_token
 from app.modules.revenue_forecast.application.errors import ForecastInvalidInput, ForecastPayloadTooLarge, ForecastUnavailable
 from app.modules.revenue_forecast.application.snapshot import ForecastSnapshot
 from app.modules.revenue_forecast.application.snapshot_service import ForecastSnapshotService
 from app.modules.revenue_forecast.domain.models import HORIZON, DailyRevenue
+from app.modules.revenue_forecast.presentation.internal_token import require_forecast_internal_token
 from app.modules.revenue_forecast.presentation.schemas import (
     ForecastErrorResponse,
     ForecastInput,
@@ -43,10 +43,10 @@ class ForecastRoute(APIRoute):
         return handle_validation
 
 
-# Xác thực trước khi mở stream bằng dependency chung của AI Service.
+# Xác thực bằng dependency của Forecast trước khi mở stream.
 # Đọc theo byte thực nhận để giới hạn cả request không gửi Content-Length.
 # Giải mã và kiểm tra schema cùng lúc để cả JSON lỗi lẫn UTF-8 lỗi trả cùng envelope.
-async def read_forecast_input(request: Request, _: Annotated[None, Depends(require_internal_token)]) -> ForecastInput:
+async def read_forecast_input(request: Request, _: Annotated[None, Depends(require_forecast_internal_token)]) -> ForecastInput:
     # Giữ cách nhận JSON cũ của FastAPI, kể cả khi client không khai báo Content-Type.
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type and not (
@@ -98,7 +98,7 @@ type SnapshotService = Annotated[ForecastSnapshotService, Depends(get_service)]
 # Chỉ phục vụ snapshot đã ghi; thiếu key và Redis lỗi có phản hồi riêng.
 @router.get(
     _FORECAST_PATH,
-    dependencies=[Depends(require_internal_token)],
+    dependencies=[Depends(require_forecast_internal_token)],
     response_model=ForecastSnapshot,
     responses={
         401: {"model": ForecastErrorResponse, "description": "Invalid internal service token"},

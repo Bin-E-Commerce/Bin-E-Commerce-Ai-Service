@@ -1,4 +1,4 @@
-"""Xác thực service token cho HTTP nội bộ, không dùng danh tính từ người dùng cuối."""
+"""Xác thực token ở biên HTTP của Forecast, không phụ thuộc vào xác thực của module Ranking."""
 
 from hmac import compare_digest
 from typing import Annotated
@@ -10,7 +10,7 @@ from app.core.errors import AuthenticationError, ConfigurationError
 
 
 # So sánh token ở dạng byte để mọi header sai, kể cả ký tự ngoài ASCII, đều bị từ chối.
-def require_internal_token(
+def require_forecast_internal_token(
     settings: Annotated[Settings, Depends(get_settings)],
     token: Annotated[str | None, Header(alias="x-internal-service-token")] = None,
 ) -> None:

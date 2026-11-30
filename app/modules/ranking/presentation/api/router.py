@@ -1,12 +1,16 @@
 """Router internal cho Recommendation gọi batch ML score qua service token."""
 
+import hmac
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Header, Request
 
 from app.core.config import Settings, get_settings
-from app.core.errors import RankingModelUnavailableError
-from app.core.security.internal_service import require_internal_token
+from app.core.errors import (
+    AuthenticationError,
+    ConfigurationError,
+    RankingModelUnavailableError,
+)
 from app.modules.ranking.application.service import RankingPredictionService
 from app.modules.ranking.presentation.api.schemas import (
     RankingPredictionResponse,
@@ -15,6 +19,19 @@ from app.modules.ranking.presentation.api.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1/ranking", tags=["ranking"])
+
+
+def require_internal_token(
+    settings: Annotated[Settings, Depends(get_settings)],
+    token: Annotated[str | None, Header(alias="x-internal-service-token")] = None,
+) -> None:
+    """Chỉ cho service token đã cấu hình gọi endpoint, không dùng JWT/user permission của browser."""
+
+    expected = settings.internal_service_token.get_secret_value() if settings.internal_service_token else ""
+    if not expected:
+        raise ConfigurationError()
+    if not token or not hmac.compare_digest(token, expected):
+        raise AuthenticationError()
 
 
 def get_ranking_prediction_service(

@@ -20,6 +20,8 @@ from app.modules.product_content.infrastructure.providers.provider_factory impor
 from app.modules.product_content.infrastructure.providers.unavailable_provider import UnavailableProductContentProvider
 from app.modules.product_content.infrastructure.rate_limiting.memory_rate_limiter import MemoryRateLimiter
 from app.modules.ranking.infrastructure.registry.model_registry import build_ranking_model
+from app.modules.revenue_forecast.application.snapshot_service import ForecastSnapshotService
+from app.modules.revenue_forecast.infrastructure.redis_snapshots import RedisForecastSnapshotStore
 from app.modules.search_ranking.image_embedding.application.service import SearchImageEmbeddingService
 from app.modules.search_ranking.image_embedding.infrastructure.onnx_provider import build_search_image_embedding_provider
 from app.modules.search_ranking.infrastructure.query_embedding_provider import build_search_query_embedding_provider
@@ -82,6 +84,7 @@ async def application_lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.search_reranker = build_search_reranker(settings)
         search_embedding_provider = build_search_query_embedding_provider(settings)
         application.state.search_query_embedding_provider = search_embedding_provider
+        application.state.revenue_forecast = None
         if search_embedding_provider is not None:
             resources.push_async_callback(search_embedding_provider.aclose)
         # Artifact ảnh là tùy chọn; lỗi/thiếu model chỉ để image-indexing unavailable và không làm text search dừng.
@@ -115,6 +118,7 @@ async def application_lifespan(application: FastAPI) -> AsyncIterator[None]:
             resources.push_async_callback(redis_client.aclose)
             application.state.redis_client = redis_client
             await redis_client.ping()
+            application.state.revenue_forecast = ForecastSnapshotService(RedisForecastSnapshotStore(redis_client))
             application.state.image_session_factory = async_sessionmaker(engine, expire_on_commit=False)
             application.state.result_cache = RedisResultCache(redis_client)
             application.state.rate_limiter = RedisRateLimiter(redis_client)

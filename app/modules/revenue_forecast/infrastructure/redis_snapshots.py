@@ -53,12 +53,13 @@ class RedisForecastSnapshotStore:
     async def acquire(self, shop_id: UUID, cutoff: date, token: str) -> bool:
         return bool(await _redis(self._client.set(_lease(shop_id, cutoff), token, nx=True, ex=LEASE_TTL_SECONDS)))
 
-    # Kiểm tra quyền giữ lease và ghi snapshot trong một lượt Redis, không để worker cũ ghi đè.
+    # Kiểm tra quyền giữ lease và ghi snapshot trong một lượt Redis. Dùng API async cho lệnh Lua.
     async def publish(self, snapshot: ForecastSnapshot, token: str) -> bool:
         shop_id, cutoff = snapshot.shop_id, snapshot.cutoff_date
         return bool(
             await _redis(
-                self._client.eval(
+                self._client.execute_command(
+                    "EVAL",
                     _PUBLISH,
                     2,
                     _key(shop_id, cutoff),
@@ -70,9 +71,9 @@ class RedisForecastSnapshotStore:
             )
         )
 
-    # Chỉ dọn token của chính request để không xóa lease vừa được request mới lấy.
+    # Chỉ dọn token của chính request qua cùng API async để không xóa lease của writer mới.
     async def release(self, shop_id: UUID, cutoff: date, token: str) -> None:
-        await _redis(self._client.eval(_RELEASE, 1, _lease(shop_id, cutoff), token))
+        await _redis(self._client.execute_command("EVAL", _RELEASE, 1, _lease(shop_id, cutoff), token))
 
 
 # Tách phiên bản storage và mô hình trong key để kết quả cũ không lọt sang kỳ tra cứu mới.

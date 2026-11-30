@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable
 from datetime import date
+from typing import cast
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -53,27 +54,26 @@ class RedisForecastSnapshotStore:
     async def acquire(self, shop_id: UUID, cutoff: date, token: str) -> bool:
         return bool(await _redis(self._client.set(_lease(shop_id, cutoff), token, nx=True, ex=LEASE_TTL_SECONDS)))
 
-    # Kiểm tra quyền giữ lease và ghi snapshot trong một lượt Redis. Dùng API async cho lệnh Lua.
+    # Kiểm tra quyền giữ lease và ghi snapshot trong một lượt Redis. Lua trả về 0 hoặc 1.
     async def publish(self, snapshot: ForecastSnapshot, token: str) -> bool:
         shop_id, cutoff = snapshot.shop_id, snapshot.cutoff_date
-        return bool(
-            await _redis(
-                self._client.execute_command(
-                    "EVAL",
-                    _PUBLISH,
-                    2,
-                    _key(shop_id, cutoff),
-                    _lease(shop_id, cutoff),
-                    token,
-                    snapshot.model_dump_json(by_alias=True),
-                    SNAPSHOT_TTL_SECONDS,
-                )
-            )
+        operation = self._client.eval(
+            _PUBLISH,
+            2,
+            _key(shop_id, cutoff),
+            _lease(shop_id, cutoff),
+            token,
+            snapshot.model_dump_json(by_alias=True),
+            str(SNAPSHOT_TTL_SECONDS),
         )
+        # Redis dùng cùng chữ ký EVAL cho client sync và async. Client của adapter luôn là redis.asyncio.Redis.
+        return bool(await _redis(cast(Awaitable[int], operation)))
 
-    # Chỉ dọn token của chính request qua cùng API async để không xóa lease của writer mới.
+    # Chỉ dọn token của chính request để không xóa lease của writer mới. Lua trả về số key đã xóa.
     async def release(self, shop_id: UUID, cutoff: date, token: str) -> None:
-        await _redis(self._client.execute_command("EVAL", _RELEASE, 1, _lease(shop_id, cutoff), token))
+        operation = self._client.eval(_RELEASE, 1, _lease(shop_id, cutoff), token)
+        # Client async gửi lệnh trong giới hạn thời gian chung cho snapshot.
+        await _redis(cast(Awaitable[int], operation))
 
 
 # Tách phiên bản storage và mô hình trong key để kết quả cũ không lọt sang kỳ tra cứu mới.

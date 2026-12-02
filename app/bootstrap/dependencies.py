@@ -81,7 +81,7 @@ def get_image_rollback_user(
     return build_user_context(x_user_id, x_user_permissions, "seller.ai.image_optimization.rollback", x_user_email)
 
 
-# Wiring facade từ từng adapter theo đúng runtime mode đã được lifespan kiểm tra.
+# Wiring facade từ từng adapter theo runtime mode và quota của identity nội bộ đã xác thực.
 async def get_image_optimization_service(request: Request) -> AsyncIterator[ImageOptimizationApplicationService]:
     """Production dùng PostgreSQL/outbox/shared HTTP; memory mode dùng explicit in-process adapters."""
 
@@ -97,8 +97,11 @@ async def get_image_optimization_service(request: Request) -> AsyncIterator[Imag
     )
     background_cipher = FernetBackgroundDescriptionCipher(cipher_secret) if cipher_secret else None
     image_rate_limiter = request.app.state.rate_limiter if settings.node_env == "production" else None
-    # Cả memory mode và service mode phải dùng cùng quota đã chuẩn hóa theo môi trường.
-    image_rate_limit_requests, image_rate_limit_window_seconds = settings.effective_ai_image_rate_limit
+    # Gateway sở hữu x-user-id; không đọc quota/email từ body hoặc query của browser.
+    # Facade dùng cùng giới hạn cho overview và create để UI và kiểm tra Redis luôn khớp nhau.
+    image_rate_limit_requests, image_rate_limit_window_seconds = settings.image_rate_limit_for_owner(
+        request.headers.get("x-user-id")
+    )
 
     if memory_mode:
         yield ImageOptimizationApplicationService(

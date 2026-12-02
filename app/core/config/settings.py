@@ -1,7 +1,8 @@
 """Đọc và chuẩn hóa cấu hình môi trường cho AI Service, không tạo network client."""
 
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -60,6 +61,8 @@ class Settings(BaseSettings):
     ai_image_max_products_per_request: int = 10
     ai_image_rate_limit_requests: int = 3
     ai_image_rate_limit_window_seconds: int = 3600
+    # Ngoại lệ do vận hành cấu hình theo user UUID, không nhận giới hạn do browser gửi.
+    ai_image_rate_limit_overrides: dict[UUID, Annotated[int, Field(ge=1, le=100)]] = Field(default_factory=dict)
     ai_image_max_retry_attempts: int = 3
     ai_image_job_lease_seconds: int = 300
     ai_image_review_retention_days: int = 30
@@ -133,6 +136,21 @@ class Settings(BaseSettings):
         if self.node_env == "production":
             return 2, 86_400
         return self.ai_image_rate_limit_requests, self.ai_image_rate_limit_window_seconds
+
+    # Chọn quota theo identity Gateway đã xác thực và giữ cùng cửa sổ đếm cho mọi seller.
+    # Chỉ production áp dụng ngoại lệ; thiếu hoặc sai UUID luôn dùng giới hạn mặc định.
+    def image_rate_limit_for_owner(self, owner_id: str | None) -> tuple[int, int]:
+        """Trả quota riêng của owner mà không xóa lịch sử lượt đã sử dụng."""
+
+        limit, window = self.effective_ai_image_rate_limit
+        if self.node_env != "production" or not owner_id:
+            return limit, window
+        try:
+            owner_uuid = UUID(owner_id)
+        except ValueError:
+            return limit, window
+        # Lookup chính xác UUID để ngoại lệ không lan sang tài khoản khác có cùng email hiển thị.
+        return self.ai_image_rate_limit_overrides.get(owner_uuid, limit), window
 
 
 # Cache object Settings để dependency dùng chung config nhưng không tạo client hay gọi mạng khi import.
